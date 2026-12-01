@@ -2,8 +2,8 @@
 <h1 align="center">Voltix</h1>
 <p align="center"><b>The open electronic engineering workbench.</b><br>Design circuits. Simulate behavior. Understand electronics.</p>
 <p align="center">
-  <a href="https://github.com/YOUR_USERNAME/voltix/releases/latest"><b>Download for Windows</b></a> ·
-  <a href="https://YOUR_USERNAME.github.io/voltix/">Website</a> ·
+  <a href="#"><b>Download for Windows</b></a> ·
+  <a href="https://https://voltix-dun-eta.vercel.app">Website</a> ·
   <a href="LICENSE">MIT License</a>
 </p>
 
@@ -49,7 +49,7 @@ mvn exec:java -Dexec.mainClass=com.voltix.VoltixApp
 Push a tag and GitHub Actions builds the Windows installer and portable zip:
 
 ```bash
-git tag v0.1.0 && git push origin v0.1.0
+git tag v0.1.2 && git push origin v0.1.2
 ```
 
 ## License
