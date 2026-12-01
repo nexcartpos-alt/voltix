@@ -1,0 +1,59 @@
+name: Release
+
+# Push a tag like v0.1.0 and this builds the Windows installer + portable zip and attaches them to a GitHub Release.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Test and package the runnable jar
+        run: mvn -B package
+
+      - name: Stage jar
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          mkdir -p dist-input release
+          cp "target/voltix-$VERSION.jar" dist-input/voltix.jar || cp target/voltix-*.jar dist-input/voltix.jar
+
+      - name: Portable app (no installer needed)
+        run: |
+          jpackage --type app-image --name Voltix --app-version "$VERSION" \
+            --vendor "Voltix" --description "Voltix electronic engineering workbench" \
+            --icon packaging/voltix.ico --input dist-input --main-jar voltix.jar \
+            --main-class com.voltix.VoltixApp --dest build-app
+          powershell -Command "Compress-Archive -Path build-app/Voltix -DestinationPath release/Voltix-$VERSION-windows-portable.zip"
+
+      - name: Windows installer (.exe)
+        continue-on-error: true
+        run: |
+          jpackage --type exe --name Voltix --app-version "$VERSION" \
+            --vendor "Voltix" --description "Voltix electronic engineering workbench" \
+            --icon packaging/voltix.ico --input dist-input --main-jar voltix.jar \
+            --main-class com.voltix.VoltixApp --license-file LICENSE \
+            --win-shortcut --win-menu --win-dir-chooser --win-per-user-install --dest release
+          ls release
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release/*.exe
+            release/*.zip
