@@ -1,5 +1,5 @@
 
-name: Release
+name: Release Voltix
 
 on:
   push:
@@ -11,13 +11,15 @@ permissions:
 
 jobs:
   windows:
-    name: Build Voltix for Windows
+    name: Build Windows Release
     runs-on: windows-latest
 
     steps:
+      # 1. Get the source code
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # 2. Install Java
       - name: Set up Java 21
         uses: actions/setup-java@v4
         with:
@@ -25,34 +27,50 @@ jobs:
           java-version: '21'
           cache: maven
 
+      # 3. Read the release tag
       - name: Set release version
         shell: bash
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          echo "Building Voltix version $VERSION"
+          echo "Preparing Voltix version $VERSION"
 
-      - name: Test and package application
+      # 4. Build and test the application
+      - name: Build with Maven
         shell: bash
         run: mvn -B clean verify
 
+      # 5. Find the actual runnable JAR
       - name: Prepare application JAR
         shell: bash
         run: |
           mkdir -p dist-input release
 
+          echo "Release version: $VERSION"
+          echo "Available JAR files:"
+          find target -maxdepth 1 -type f -name '*.jar' -print
+
           JAR="target/voltix-${VERSION}.jar"
 
           if [ ! -f "$JAR" ]; then
-            echo "Expected JAR not found: $JAR"
-            echo "JAR files available in target:"
-            find target -maxdepth 1 -name '*.jar' -print
+            JAR=$(find target -maxdepth 1 \
+              -type f \
+              -name 'voltix-*.jar' \
+              ! -name 'original-*' \
+              | sort -r \
+              | head -n 1)
+          fi
+
+          if [ -z "$JAR" ] || [ ! -f "$JAR" ]; then
+            echo "ERROR: No runnable Voltix JAR was found."
             exit 1
           fi
 
+          echo "Using JAR: $JAR"
           cp "$JAR" dist-input/voltix.jar
 
-      - name: Verify packaging prerequisites
+      # 6. Check required project files
+      - name: Verify packaging files
         shell: pwsh
         run: |
           if (!(Test-Path "packaging/voltix.ico")) {
@@ -63,10 +81,48 @@ jobs:
             throw "Missing LICENSE file"
           }
 
-          if (!(Get-Command jpackage -ErrorAction SilentlyContinue)) {
-            throw "jpackage is unavailable. Check the JDK installation."
+          if (!(Test-Path "dist-input/voltix.jar")) {
+            throw "Application JAR was not staged."
           }
 
+          java -version
+          jpackage --version
+
+      # 7. Install WiX for Windows EXE creation
+      - name: Install WiX Toolset
+        shell: pwsh
+        run: |
+          $wix = Get-Command candle.exe -ErrorAction SilentlyContinue
+
+          if (!$wix) {
+            winget install --id WiXToolset.WiXToolset `
+              --exact `
+              --silent `
+              --accept-package-agreements `
+              --accept-source-agreements
+          }
+
+          $candidates = @(
+            "${env:ProgramFiles(x86)}\WiX Toolset v3.14\bin",
+            "${env:ProgramFiles(x86)}\WiX Toolset v3.11\bin",
+            "$env:ProgramFiles\WiX Toolset v3.14\bin",
+            "$env:ProgramFiles\WiX Toolset v3.11\bin"
+          )
+
+          $wixPath = $candidates |
+            Where-Object {
+              Test-Path (Join-Path $_ "candle.exe")
+            } |
+            Select-Object -First 1
+
+          if (!$wixPath) {
+            throw "WiX v3 candle.exe not found. Install a compatible WiX v3 Toolset."
+          }
+
+          echo "$wixPath" >> $env:GITHUB_PATH
+          Write-Host "WiX found at $wixPath"
+
+      # 8. Build portable Windows application
       - name: Build portable application
         shell: pwsh
         run: |
@@ -83,7 +139,11 @@ jobs:
             --dest "build-app"
 
           if ($LASTEXITCODE -ne 0) {
-            throw "Portable application build failed."
+            throw "Portable app build failed."
+          }
+
+          if (!(Test-Path "build-app/Voltix/Voltix.exe")) {
+            throw "Expected Voltix launcher was not generated."
           }
 
           Compress-Archive `
@@ -91,6 +151,7 @@ jobs:
             -DestinationPath "release/Voltix-$env:VERSION-windows-portable.zip" `
             -CompressionLevel Optimal
 
+      # 9. Build the Windows installer
       - name: Build Windows EXE installer
         shell: pwsh
         run: |
@@ -112,28 +173,33 @@ jobs:
             --dest "release"
 
           if ($LASTEXITCODE -ne 0) {
-            throw "Windows EXE installer build failed."
+            throw "Windows installer generation failed."
           }
 
-      - name: Verify release files
+      # 10. Verify both downloads
+      - name: Verify release assets
         shell: pwsh
         run: |
           $exe = Get-ChildItem "release" -Filter "*.exe"
           $zip = Get-ChildItem "release" -Filter "*.zip"
 
           if (!$exe) {
-            throw "No EXE installer was generated."
+            throw "No Windows installer EXE was created."
           }
 
           if (!$zip) {
-            throw "No portable ZIP was generated."
+            throw "No portable ZIP was created."
           }
 
-          Get-ChildItem "release" | Format-Table Name, Length
+          Write-Host "Release assets:"
+          Get-ChildItem "release" |
+            Format-Table Name, Length
 
-      - name: Upload release assets
+      # 11. Publish assets to GitHub Releases
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          name: Voltix v${{ env.VERSION }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
