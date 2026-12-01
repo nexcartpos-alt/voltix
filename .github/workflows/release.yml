@@ -1,59 +1,141 @@
+
 name: Release
 
-# Push a tag like v0.1.0 and this builds the Windows installer + portable zip and attaches them to a GitHub Release.
 on:
   push:
-    tags: ['v*']
+    tags:
+      - 'v*'
 
 permissions:
   contents: write
 
 jobs:
   windows:
+    name: Build Voltix for Windows
     runs-on: windows-latest
-    defaults:
-      run:
-        shell: bash
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
           cache: maven
 
-      - name: Test and package the runnable jar
-        run: mvn -B package
-
-      - name: Stage jar
+      - name: Set release version
+        shell: bash
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "Building Voltix version $VERSION"
+
+      - name: Test and package application
+        shell: bash
+        run: mvn -B clean verify
+
+      - name: Prepare application JAR
+        shell: bash
+        run: |
           mkdir -p dist-input release
-          cp "target/voltix-$VERSION.jar" dist-input/voltix.jar || cp target/voltix-*.jar dist-input/voltix.jar
 
-      - name: Portable app (no installer needed)
+          JAR="target/voltix-${VERSION}.jar"
+
+          if [ ! -f "$JAR" ]; then
+            echo "Expected JAR not found: $JAR"
+            echo "JAR files available in target:"
+            find target -maxdepth 1 -name '*.jar' -print
+            exit 1
+          fi
+
+          cp "$JAR" dist-input/voltix.jar
+
+      - name: Verify packaging prerequisites
+        shell: pwsh
         run: |
-          jpackage --type app-image --name Voltix --app-version "$VERSION" \
-            --vendor "Voltix" --description "Voltix electronic engineering workbench" \
-            --icon packaging/voltix.ico --input dist-input --main-jar voltix.jar \
-            --main-class com.voltix.VoltixApp --dest build-app
-          powershell -Command "Compress-Archive -Path build-app/Voltix -DestinationPath release/Voltix-$VERSION-windows-portable.zip"
+          if (!(Test-Path "packaging/voltix.ico")) {
+            throw "Missing packaging/voltix.ico"
+          }
 
-      - name: Windows installer (.exe)
-        continue-on-error: true
+          if (!(Test-Path "LICENSE")) {
+            throw "Missing LICENSE file"
+          }
+
+          if (!(Get-Command jpackage -ErrorAction SilentlyContinue)) {
+            throw "jpackage is unavailable. Check the JDK installation."
+          }
+
+      - name: Build portable application
+        shell: pwsh
         run: |
-          jpackage --type exe --name Voltix --app-version "$VERSION" \
-            --vendor "Voltix" --description "Voltix electronic engineering workbench" \
-            --icon packaging/voltix.ico --input dist-input --main-jar voltix.jar \
-            --main-class com.voltix.VoltixApp --license-file LICENSE \
-            --win-shortcut --win-menu --win-dir-chooser --win-per-user-install --dest release
-          ls release
+          jpackage `
+            --type app-image `
+            --name Voltix `
+            --app-version "$env:VERSION" `
+            --vendor "Voltix" `
+            --description "Voltix electronic engineering workbench" `
+            --icon "packaging/voltix.ico" `
+            --input "dist-input" `
+            --main-jar "voltix.jar" `
+            --main-class "com.voltix.VoltixApp" `
+            --dest "build-app"
 
-      - name: Publish release
+          if ($LASTEXITCODE -ne 0) {
+            throw "Portable application build failed."
+          }
+
+          Compress-Archive `
+            -Path "build-app/Voltix" `
+            -DestinationPath "release/Voltix-$env:VERSION-windows-portable.zip" `
+            -CompressionLevel Optimal
+
+      - name: Build Windows EXE installer
+        shell: pwsh
+        run: |
+          jpackage `
+            --type exe `
+            --name Voltix `
+            --app-version "$env:VERSION" `
+            --vendor "Voltix" `
+            --description "Voltix electronic engineering workbench" `
+            --icon "packaging/voltix.ico" `
+            --input "dist-input" `
+            --main-jar "voltix.jar" `
+            --main-class "com.voltix.VoltixApp" `
+            --license-file "LICENSE" `
+            --win-shortcut `
+            --win-menu `
+            --win-dir-chooser `
+            --win-per-user-install `
+            --dest "release"
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Windows EXE installer build failed."
+          }
+
+      - name: Verify release files
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem "release" -Filter "*.exe"
+          $zip = Get-ChildItem "release" -Filter "*.zip"
+
+          if (!$exe) {
+            throw "No EXE installer was generated."
+          }
+
+          if (!$zip) {
+            throw "No portable ZIP was generated."
+          }
+
+          Get-ChildItem "release" | Format-Table Name, Length
+
+      - name: Upload release assets
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
             release/*.exe
             release/*.zip
